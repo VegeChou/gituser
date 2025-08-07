@@ -1,0 +1,161 @@
+#!/bin/bash
+
+CONFIG_FILE="$HOME/.gitusers"
+touch "$CONFIG_FILE"
+
+# Colored console output
+function info() {
+    echo -e "\033[32m$1\033[0m"
+}
+function warn() {
+    echo -e "\033[33m$1\033[0m"
+}
+function error() {
+    echo -e "\033[31m$1\033[0m"
+}
+
+# Get config scope: default is local, unless --global is passed
+function get_scope_flag() {
+    if [[ "$1" == "--global" ]]; then
+        echo "--global"
+    else
+        echo "--local"
+    fi
+}
+
+# Add a new user config: add <id> "<name>" <email>
+function add_user() {
+    local id="$1"
+    local name="$2"
+    local email="$3"
+
+    if [[ -z "$id" || -z "$name" || -z "$email" ]]; then
+        error "❌ Missing parameters. Usage: gituser add <id> \"<name>\" <email>"
+        exit 1
+    fi
+
+    if grep -q "^$id|" "$CONFIG_FILE"; then
+        error "❌ Config ID '$id' already exists"
+        exit 1
+    fi
+
+    echo "$id|$name|$email" >> "$CONFIG_FILE"
+    info "✅ Config added: $id - $name <$email>"
+}
+
+# List all stored user configs
+function list_users() {
+    if [[ ! -s "$CONFIG_FILE" ]]; then
+        warn "⚠️  No user configurations found"
+        return
+    fi
+
+    echo "📜 Git user profiles:"
+    while IFS='|' read -r id name email; do
+        # Skip invalid or empty lines
+        [[ -z "$id" || -z "$name" || -z "$email" ]] && continue
+        printf " - %-10s %s <%s>\n" "$id" "$name" "$email"
+    done < "$CONFIG_FILE"
+}
+
+# Check if current directory is inside a Git repository
+function is_git_repo() {
+    git rev-parse --is-inside-work-tree &>/dev/null
+}
+
+# Show current Git config for the selected scope
+function current_user() {
+    local scope_flag="$1"
+
+    if [[ "$scope_flag" == "--local" ]] && ! is_git_repo; then
+        warn "⚠️ Local config not available: not inside a Git repository"
+        return
+    fi
+
+    local name
+    local email
+    name=$(git config $scope_flag user.name 2>/dev/null)
+    email=$(git config $scope_flag user.email 2>/dev/null)
+
+    local scope_desc
+    [[ "$scope_flag" == "--local" ]] && scope_desc="local config (current repo)" || scope_desc="global config"
+
+    if [[ -n "$name" && -n "$email" ]]; then
+        info "🎯 Current Git $scope_desc: $name <$email>"
+    else
+        warn "⚠️  No Git $scope_desc found"
+    fi
+}
+
+# Switch to a specific user config
+function use_user() {
+    local id="$1"
+    local scope_flag="$2"
+    local entry
+    entry=$(grep "^$id|" "$CONFIG_FILE")
+
+    if [[ -z "$entry" ]]; then
+        error "❌ Config ID '$id' not found"
+        exit 1
+    fi
+
+    IFS='|' read -r _ name email <<< "$entry"
+
+    if git config "$scope_flag" user.name "$name" && git config "$scope_flag" user.email "$email"; then
+        info "✅ Git config set for ($scope_flag): $name <$email>"
+    else
+        error "❌ Failed to set Git config. Make sure you're in a Git repo for --local"
+        exit 1
+    fi
+}
+
+# Remove a stored user config
+function remove_user() {
+    local id="$1"
+    if ! grep -q "^$id|" "$CONFIG_FILE"; then
+        error "❌ Config ID '$id' not found"
+        exit 1
+    fi
+    grep -v "^$id|" "$CONFIG_FILE" > "$CONFIG_FILE.tmp" && mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
+    info "🗑️  Config '$id' removed"
+}
+
+# Help menu
+function print_help() {
+    echo "🎯 Git User Profile Manager"
+    echo
+    echo "Usage:"
+    echo "  gituser add <id> \"<name>\" <email>       Add a user profile"
+    echo "  gituser use <id> [--local|--global]      Switch Git config (default: local)"
+    echo "  gituser current [--local|--global]       Show current Git config"
+    echo "  gituser ls                               List saved user profiles"
+    echo "  gituser rm <id>                          Remove a user profile"
+}
+
+# Main command parser
+case "$1" in
+    add)
+        add_user "$2" "$3" "$4"
+        ;;
+    ls | list)
+        list_users
+        ;;
+    current)
+        scope_flag=$(get_scope_flag "$2")
+        current_user "$scope_flag"
+        ;;
+    use)
+        if [[ -n "$3" && "$3" =~ ^--(local|global)$ ]]; then
+            scope_flag=$(get_scope_flag "$3")
+        else
+            scope_flag="--local"  # default to local instead of global
+        fi
+        use_user "$2" "$scope_flag"
+        ;;
+    rm | remove)
+        remove_user "$2"
+        ;;
+    *)
+        print_help
+        ;;
+esac
